@@ -1,0 +1,74 @@
+name: Build NuttX for ESP32-C3 (with Bootloader & Partitions)
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/apache/nuttx/apache-nuttx-ci-linux:latest
+
+    steps:
+    - name: Checkout NuttX
+      uses: actions/checkout@v4
+      with:
+        repository: apache/nuttx
+        path: nuttx
+
+    - name: Checkout NuttX Apps
+      uses: actions/checkout@v4
+      with:
+        repository: apache/nuttx-apps
+        path: apps
+
+    # 1. 新增：下载 Bootloader 与分区表
+    - name: Download Bootloader and Partition Table
+      run: |
+        mkdir -p esp-bins
+        curl -L -o esp-bins/bootloader-esp32c3.bin \
+          https://github.com/espressif/esp-nuttx-bootloader/releases/download/latest/bootloader-esp32c3.bin
+        curl -L -o esp-bins/partition-table-esp32c3.bin \
+          https://github.com/espressif/esp-nuttx-bootloader/releases/download/latest/partition-table-esp32c3.bin
+        ls -lh esp-bins/
+
+    - name: Configure for ESP32-C3
+      run: |
+        cd nuttx
+        ./tools/configure.sh esp32c3-devkit:nsh
+
+    - name: Build
+      run: |
+        cd nuttx
+        make -j$(nproc)
+
+    # 2. 新增：将 Bootloader 和分区表复制到产物目录
+    - name: Prepare Firmware Package
+      run: |
+        mkdir -p artifacts
+        cp nuttx/nuttx.bin artifacts/
+        cp nuttx/nuttx.elf artifacts/ 2>/dev/null || true
+        cp esp-bins/bootloader-esp32c3.bin artifacts/
+        cp esp-bins/partition-table-esp32c3.bin artifacts/
+        ls -lh artifacts/
+
+    # 3. 可选：用 esptool 合并为单个可烧录镜像
+    - name: Merge binaries into single flashable image (optional)
+      run: |
+        esptool.py --chip esp32c3 merge_bin \
+          -o artifacts/nuttx-esp32c3-merged.bin \
+          --flash_mode dio --flash_size 4MB \
+          0x0 artifacts/bootloader-esp32c3.bin \
+          0x8000 artifacts/partition-table-esp32c3.bin \
+          0x10000 artifacts/nuttx.bin
+
+    # 4. 修改：上传包含 Bootloader 和分区表的完整产物
+    - name: Upload Artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: nuttx-esp32c3-firmware
+        path: artifacts/
